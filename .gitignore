@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+scratch_*
+*.zm2motor_reversing_interlock.zm2
