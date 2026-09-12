@@ -100,7 +100,11 @@ The use here is the opposite of covert: it automates **your own** licensed copy 
 
 ### Credits
 
-Reverse-engineered and built collaboratively with **Claude** (Anthropic) across several sessions — IDA Pro decompilation, live binary tracing, and a lot of empirical trial-and-error against the real app. The full session-by-session log is in [`HANDOFF.md`](./HANDOFF.md).
+- **[martinmangos](https://github.com/martinmangos)** — project owner, direction, and every hands-on test against the real app.
+- **Claude** (Anthropic) — reverse engineering (IDA Pro decompilation, live binary tracing) and implementation, across several sessions.
+- **[Antigravity CLI](https://antigravity.google/)** (Google) — built parts of the ladder-generation logic and exercised the MCP tools independently.
+
+A lot of the reverse engineering (the `.zm2` container format, the P-pin ladder-matrix encoding, the Win32 internals behind the desktop-control layer) came from decompiling `Zelio2.exe` in **IDA Pro**. The full session-by-session log, including every dead end, is in [`HANDOFF.md`](./HANDOFF.md).
 
 ---
 
@@ -198,4 +202,8 @@ El uso acá es lo opuesto a encubierto: automatiza **tu propia** copia licenciad
 
 ### Créditos
 
-Reverseado y construido en colaboración con **Claude** (Anthropic) a lo largo de varias sesiones — decompilación con IDA Pro, tracing en vivo del binario, y mucho ensayo y error empírico contra la app real. El log sesión por sesión completo está en [`HANDOFF.md`](./HANDOFF.md).
+- **[martinmangos](https://github.com/martinmangos)** — dueño del proyecto, dirección, y todas las pruebas a mano contra la app real.
+- **Claude** (Anthropic) — ingeniería inversa (decompilación con IDA Pro, tracing en vivo del binario) e implementación, a lo largo de varias sesiones.
+- **[Antigravity CLI](https://antigravity.google/)** (Google) — construyó parte de la lógica de generación del ladder y probó las tools MCP de forma independiente.
+
+Buena parte de la ingeniería inversa (el formato de contenedor `.zm2`, la codificación de la matriz ladder de P-pins, los detalles de Win32 detrás de la capa de control de escritorio) salió de decompilar `Zelio2.exe` en **IDA Pro**. El log sesión por sesión completo, con cada callejón sin salida incluido, está en [`HANDOFF.md`](./HANDOFF.md).
