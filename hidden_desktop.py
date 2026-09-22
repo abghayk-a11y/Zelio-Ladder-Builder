@@ -556,8 +556,23 @@ class HiddenDesktopSession:
             return [f"Q{i}" for i in range(1, count + 1)]
         return [f"Q{i}" for i in range(1, 7)] + [f"Q{i}" for i in range(7, count + 1)]
 
+    def force_repaint(self) -> None:
+        """Force the floating DIG panels to redraw before they're read.
+
+        They cache a stale bitmap and don't reliably repaint after a state
+        change, so a capture taken right after a click returns the *previous*
+        value (same ZelioSoft2 bug `zelio_driver.force_repaint` works around on
+        the visible window). A restore-then-maximize cycle is what actually
+        clears it; PrintWindow alone does not."""
+        import win32con
+        import win32gui as _wg
+
+        self._call(_wg.ShowWindow, self.main_hwnd, win32con.SW_RESTORE)
+        self._call(_wg.ShowWindow, self.main_hwnd, win32con.SW_MAXIMIZE)
+
     def read_inputs(self) -> dict[str, bool]:
         """Every input switch's current state, e.g. {'I1': False, ...}."""
+        self.force_repaint()
         panel = self._find_dig_panel("Entradas DIG")
         switches = self._dig_switches(panel)
         names = self._names_for_count("I", len(switches))
@@ -573,6 +588,7 @@ class HiddenDesktopSession:
 
     def read_outputs(self) -> dict[str, bool]:
         """Every output lamp's current state, e.g. {'Q1': True, ...}."""
+        self.force_repaint()
         panel = self._find_dig_panel("Salidas DIG")
         switches = self._dig_switches(panel)
         names = self._names_for_count("Q", len(switches))
@@ -586,19 +602,28 @@ class HiddenDesktopSession:
             out[name] = px[0] > 180  # blue channel high -> ON (see zelio_driver.py calibration)
         return out
 
-    def set_input(self, name: str, on: bool) -> None:
-        """Toggle input switch `name` (e.g. 'I1', 'IB'). Idempotent — a
-        no-op if it's already in the requested state."""
+    def set_input(self, name: str, on: bool, attempts: int = 3) -> None:
+        """Toggle input switch `name` (e.g. 'I1', 'IB') to `on`. Idempotent —
+        a no-op if it's already in the requested state.
+
+        The click is verified and retried, because a switch that doesn't take
+        is indistinguishable from a program that ignored the input: it silently
+        turns a passing test into a false negative."""
         panel = self._find_dig_panel("Entradas DIG")
         switches = self._dig_switches(panel)
         names = self._names_for_count("I", len(switches))
         if name not in names:
             raise ValueError(f"{name!r} not found (available: {names})")
-        if self.read_inputs().get(name) == on:
-            return
         sw = switches[names.index(name)]
         l, t, r, b = sw["rect"]
-        self.click_window(sw["hwnd"], (r - l) // 2, (b - t) // 2)
+
+        for _ in range(attempts):
+            if self.read_inputs().get(name) == on:
+                return
+            self.click_window(sw["hwnd"], (r - l) // 2, (b - t) // 2)
+            time.sleep(0.2)
+        if self.read_inputs().get(name) != on:
+            raise RuntimeError(f"{name} would not switch {'ON' if on else 'OFF'} after {attempts} clicks")
 
     # --- teardown -------------------------------------------------------
     def close(self) -> None:

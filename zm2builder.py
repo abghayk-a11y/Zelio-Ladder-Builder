@@ -7,6 +7,7 @@ zm2codec container encoder. Supports all Zelio Logic module models (10, 12, 20 E
 from __future__ import annotations
 
 import os
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -266,19 +267,43 @@ class ZM2Builder:
         self.counter_presets[counter_idx] = preset
         return self
 
+    def find_duplicate_coils(self) -> List[str]:
+        """Rows that drive the same address with the same coil function more
+        than once. This is an error, not a style nit: **ZelioSoft2 honours only
+        the LAST such row and silently ignores the earlier ones.**
+
+        Verified in the real simulator (`diag_doble_reset.py`): a program with
+        `I2 -> Set Q1`, `I1 -> Reset Q1`, `I3 -> Reset Q1` drops Q1 for I3 but
+        not for I1. Nothing in the file or the editor hints at it — the ignored
+        rung still draws as live, right up to its coil.
+
+        So the usual ladder habit of OR-ing independent triggers by repeating a
+        coil row does NOT work here. OR them through one auxiliary instead:
+        put the negated terms in a single direct-coil row
+        (`/I1 . /I4 -> M1`), then use `/M1` as "I1 OR I4" in the one coil row
+        that address is allowed."""
+        seen: Dict[Tuple[str, int, str], List[int]] = {}
+        for r_idx, row in enumerate(self.rows):
+            if row.coil is None:
+                continue
+            key = (row.coil.kind, row.coil.number, row.coil.func)
+            seen.setdefault(key, []).append(r_idx + 1)
+        return [
+            f"{kind}{num} has {len(rows)} '{func}' coil rows ({rows}) — ZelioSoft2 will "
+            f"only honour row {rows[-1]} and silently ignore {rows[:-1]}; OR the "
+            f"conditions through one auxiliary marker instead"
+            for (kind, num, func), rows in seen.items()
+            if len(rows) > 1
+        ]
+
     def check_coil_conflicts(self) -> List[str]:
-        """Return advisory warnings about Q/M coils that share an address in a
-        way the real ZelioSoft2 GUI refuses when placing elements by hand
-        (see HANDOFF.md, "One coil driver per output"): two direct/impulse
-        coils, or a direct coil mixed with Set/Reset. That restriction was only
-        confirmed for interactive drag-and-drop placement — programs written
-        directly to the P-pin table (like this builder's own parking-lot
-        reference program, which has two Reset rows for Q1..Q4 — one for
-        normal operation, one for the emergency-stop override) load and run
-        fine with it, so this is a warning, not a build-blocking error.
-        Multiple Set or multiple Reset rows for the same address are NOT
-        flagged: that's routine ladder practice (OR-ing independent trigger
-        conditions) and the reference program relies on it too."""
+        """Advisory warnings about Q/M coils sharing an address in a way the
+        real ZelioSoft2 GUI refuses when placing elements by hand (see
+        HANDOFF.md, "One coil driver per output"): two direct/impulse coils, or
+        a direct coil mixed with Set/Reset.
+
+        For the separate, build-blocking case of one address driven twice with
+        the *same* function, see `find_duplicate_coils()`."""
         SOLE = {"direct", "pulse", "impulse"}
         writers: Dict[Tuple[str, int], List[Tuple[int, str]]] = {}
         for r_idx, row in enumerate(self.rows):
@@ -358,6 +383,11 @@ class ZM2Builder:
 
     def build_bytes(self) -> bytes:
         """Generate complete .zm2 container bytes."""
+        duplicates = self.find_duplicate_coils()
+        if duplicates:
+            raise ValueError(
+                "This program would not run as written:\n  " + "\n  ".join(duplicates)
+            )
         plain = bytearray(self.base_plain)
         matrix = self._compile_matrix()
 
@@ -413,6 +443,78 @@ class ZM2Builder:
         data = self.build_bytes()
         out.write_bytes(data)
         return out
+
+    def module_name(self) -> Optional[str]:
+        """The module part number the template really targets (e.g. 'SR2A101FU').
+        Read from the file, because the template *filenames* in `templates/`
+        don't all match their contents."""
+        m = re.search(rb"SR2[A-Z0-9]{6,8}", self.base_plain)
+        return m.group().decode("ascii") if m else None
+
+    _COMMENT_TAG = re.compile(rb"P(\d+)_N0_SORTIE_PHYSIQUE\x00")
+    _COMMENT_OFFSET = 17  # bytes from the end of the tag to the NUL-terminated text
+
+    def _comment_slots(self) -> Dict[str, Tuple[int, int]]:
+        """Map each I/O address to its comment slot as (start, capacity).
+
+        The slots live in the still-unsolved object-graph section, but each one
+        is a NUL-terminated string at a fixed offset after its
+        `P<g>_N0_SORTIE_PHYSIQUE` record, where group 1 is the inputs and group
+        2 the outputs, and the DWORD right after the tag is the 1-based address
+        number. Capacity is whatever the template already had there, because
+        growing a string would shift every offset after it."""
+        slots: Dict[str, Tuple[int, int]] = {}
+        for m in self._COMMENT_TAG.finditer(self.base_plain):
+            prefix = "I" if m.group(1) == b"1" else "Q" if m.group(1) == b"2" else None
+            if prefix is None:
+                continue
+            num = struct.unpack("<I", self.base_plain[m.end():m.end() + 4])[0]
+            start = m.end() + self._COMMENT_OFFSET
+            end = self.base_plain.find(b"\x00", start)
+            slots[f"{prefix}{num}"] = (start, end - start)
+        return slots
+
+    def set_io_comments(self, comments: Dict[str, str]) -> Dict[str, str]:
+        """Write the per-symbol "Comentario" shown beside each contact/coil.
+
+        Every slot is fixed-length, so text is truncated to fit and the address
+        is skipped entirely when the template left it empty (capacity 0, with
+        nowhere to write). Returns what actually landed, per address, so the
+        caller can see what got cut."""
+        slots = self._comment_slots()
+        written: Dict[str, str] = {}
+        for addr, text in comments.items():
+            slot = slots.get(addr.upper())
+            if not slot:
+                continue
+            start, capacity = slot
+            if capacity == 0:
+                continue
+            recortado = text[:capacity]
+            self.base_plain[start:start + capacity] = recortado.ljust(capacity).encode("latin1")
+            written[addr.upper()] = recortado
+        return written
+
+    def clear_io_comments(self) -> int:
+        """Blank every per-symbol "Comentario" the template carries over, and
+        return how many were cleared.
+
+        A template captured from a real program keeps that program's I/O
+        comments, and they survive into anything built from it — so a new
+        program silently ships labels describing a different machine. The
+        comment strings can't be *rewritten* (they're NUL-terminated in the
+        still-unsolved object-graph section, and several slots are zero-length,
+        so there's no room to write into them), but overwriting each one with
+        spaces of the identical length leaves every offset intact and displays
+        blank in ZelioSoft2."""
+        cleared = 0
+        for m in re.finditer(rb"P\d+_N0_SORTIE_PHYSIQUE\x00", self.base_plain):
+            start = m.end() + 17
+            end = self.base_plain.find(b"\x00", start)
+            if end > start:
+                self.base_plain[start:end] = b" " * (end - start)
+                cleared += 1
+        return cleared
 
     def describe_module(self) -> Dict[str, int]:
         """Capacity summary for this template's hardware module, e.g.
